@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
 
@@ -105,6 +105,10 @@ export function useCampaignDetailsPage(campaignId?: string) {
   const [mapDateWindow, setMapDateWindow] = useState<DateWindow | null>(null);
   const [pendingRequests, setPendingRequests] = useState(0);
   const refreshing = pendingRequests > 0;
+  // Responses can arrive out of order when the filters change quickly. Only the latest request
+  // may update state, so an older response (e.g. before a date was set) never overwrites it.
+  const latestActivitiesRequest = useRef(0);
+  const latestIntelligenceRequest = useRef(0);
   const [evidence, setEvidence] = useState<CampaignEvidenceItem[]>([]);
   const [evidencePagination, setEvidencePagination] = useState<CampaignEvidencePagination>({
     page: 1,
@@ -141,6 +145,7 @@ export function useCampaignDetailsPage(campaignId?: string) {
   const loadActivities = useCallback(
     async (token: string, nextPage: number, nextSearch: string, nextStatus: string) => {
       if (!campaignId) return;
+      const requestId = ++latestActivitiesRequest.current;
       setPendingRequests((n) => n + 1);
       try {
         const params = new URLSearchParams({
@@ -161,6 +166,7 @@ export function useCampaignDetailsPage(campaignId?: string) {
           message?: string;
           appliedDateWindow?: DateWindow;
         };
+        if (requestId !== latestActivitiesRequest.current) return;
         if (!response.ok || !result.success) {
           toast.error(result.message ?? "Failed to load campaign activities.");
           return;
@@ -178,6 +184,7 @@ export function useCampaignDetailsPage(campaignId?: string) {
   const loadCampaignIntelligence = useCallback(
     async (token: string) => {
       if (!campaignId) return;
+      const requestId = ++latestIntelligenceRequest.current;
       setPendingRequests((n) => n + 1);
       try {
       const [analyticsResponse, evidenceResponse, shareLinksResponse] = await Promise.all([
@@ -203,6 +210,7 @@ export function useCampaignDetailsPage(campaignId?: string) {
         mapPoints?: CampaignMapPoint[];
         mapAppliedDateWindow?: DateWindow;
       };
+      if (requestId !== latestIntelligenceRequest.current) return;
       if (analyticsResponse.ok && analyticsResult.success) {
         setSummary(analyticsResult.summary ?? null);
         setMapPoints(analyticsResult.mapPoints ?? []);
@@ -320,11 +328,12 @@ export function useCampaignDetailsPage(campaignId?: string) {
         setSelectedAgents(nextAssignments.filter((row) => row.role === "agent").map((row) => row.user_id));
         setSelectedSupervisors(nextAssignments.filter((row) => row.role === "supervisor").map((row) => row.user_id));
       }
-      await Promise.all([loadActivities(token, 1, "", "all"), loadCampaignIntelligence(token)]);
+      // Activities and analytics are loaded by the filter effect below, which also runs on mount.
+      // Loading them here too re-fetched the whole campaign on every date change.
     }
 
     void loadCampaign();
-  }, [campaignId, loadActivities, loadCampaignIntelligence]);
+  }, [campaignId]);
 
   useEffect(() => {
     async function reloadForDateRange() {

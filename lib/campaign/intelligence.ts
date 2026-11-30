@@ -8,12 +8,15 @@ import type {
   CampaignMapPoint,
 } from "@/types/campaign-intelligence";
 import { storageProvider } from "@/lib/storage";
+import { zonedDayBounds } from "@/lib/server/query-window";
 
 type ActivityFilters = {
   page?: number;
   pageSize?: number;
   dateFrom?: string | null;
   dateTo?: string | null;
+  /** IANA zone the dates are in. Omitted means UTC days. */
+  timeZone?: string | null;
   area?: string | null;
   status?: string | null;
   search?: string | null;
@@ -201,8 +204,9 @@ export async function getCampaignAnalyticsSummary(
   supabase: SupabaseClient,
   organizationId: string,
   campaignId: string,
-  filters?: { dateFrom?: string | null; dateTo?: string | null; area?: string | null }
+  filters?: { dateFrom?: string | null; dateTo?: string | null; area?: string | null; timeZone?: string | null }
 ): Promise<CampaignAnalyticsSummary> {
+  const bounds = zonedDayBounds(filters?.dateFrom, filters?.dateTo, filters?.timeZone);
   const { data: campaign, error: campaignError } = await supabase
     .from("campaigns")
     .select("runtime_form_config")
@@ -226,8 +230,8 @@ export async function getCampaignAnalyticsSummary(
     .select("id, created_at, visit_id, outlet_id, quantity, sales_value")
     .eq("organization_id", organizationId)
     .eq("campaign_id", campaignId);
-  if (filters?.dateFrom) salesQuery = salesQuery.gte("created_at", `${filters.dateFrom}T00:00:00.000Z`);
-  if (filters?.dateTo) salesQuery = salesQuery.lte("created_at", `${filters.dateTo}T23:59:59.999Z`);
+  if (bounds.fromIso) salesQuery = salesQuery.gte("created_at", bounds.fromIso);
+  if (bounds.toIso) salesQuery = salesQuery.lte("created_at", bounds.toIso);
 
   let summary: CampaignAnalyticsSummary;
 
@@ -240,8 +244,8 @@ export async function getCampaignAnalyticsSummary(
       .select(visitColumns)
       .eq("organization_id", organizationId)
       .eq("campaign_id", campaignId);
-    if (filters?.dateFrom) visitsQuery = visitsQuery.gte("created_at", `${filters.dateFrom}T00:00:00.000Z`);
-    if (filters?.dateTo) visitsQuery = visitsQuery.lte("created_at", `${filters.dateTo}T23:59:59.999Z`);
+    if (bounds.fromIso) visitsQuery = visitsQuery.gte("created_at", bounds.fromIso);
+    if (bounds.toIso) visitsQuery = visitsQuery.lte("created_at", bounds.toIso);
     if (hasAreaFilter) visitsQuery = visitsQuery.eq("lga", filters?.area as string);
 
     const [{ data: visits, error: visitsError }, { data: sales, error: salesError }] = await Promise.all([
@@ -261,8 +265,8 @@ export async function getCampaignAnalyticsSummary(
     const rpcParams = {
       p_organization_id: organizationId,
       p_campaign_id: campaignId,
-      p_date_from: filters?.dateFrom ? `${filters.dateFrom}T00:00:00.000Z` : null,
-      p_date_to: filters?.dateTo ? `${filters.dateTo}T23:59:59.999Z` : null,
+      p_date_from: bounds.fromIso,
+      p_date_to: bounds.toIso,
     };
     const [{ data: counts, error: rpcError }, { data: extras, error: extrasError }] = await Promise.all([
       supabase.rpc("visit_metrics_summary", rpcParams).single(),
@@ -448,8 +452,10 @@ export async function getCampaignMapPoints(
     area?: string | null;
     page?: number;
     pageSize?: number;
+    timeZone?: string | null;
   }
 ): Promise<CampaignMapPoint[]> {
+  const bounds = zonedDayBounds(options?.dateFrom, options?.dateTo, options?.timeZone);
   const source = options?.source ?? "visits_and_sales";
   const page = Math.max(1, options?.page ?? 1);
   const pageSize = Math.min(500, Math.max(20, options?.pageSize ?? 200));
@@ -464,16 +470,16 @@ export async function getCampaignMapPoints(
       .not("longitude", "is", null)
       .order("created_at", { ascending: false })
       .range(from, to);
-  if (options?.dateFrom) visitsQuery = visitsQuery.gte("created_at", `${options.dateFrom}T00:00:00.000Z`);
-  if (options?.dateTo) visitsQuery = visitsQuery.lte("created_at", `${options.dateTo}T23:59:59.999Z`);
+  if (bounds.fromIso) visitsQuery = visitsQuery.gte("created_at", bounds.fromIso);
+  if (bounds.toIso) visitsQuery = visitsQuery.lte("created_at", bounds.toIso);
   if (options?.area && options.area !== "all") visitsQuery = visitsQuery.eq("lga", options.area);
   let salesQuery = supabase
       .from("sales")
       .select("id, created_at, conversion_status, sync_status, outlet_id, agent_id, latitude, longitude, visit_id, quantity, outlets(name)")
       .eq("organization_id", organizationId)
       .eq("campaign_id", campaignId);
-  if (options?.dateFrom) salesQuery = salesQuery.gte("created_at", `${options.dateFrom}T00:00:00.000Z`);
-  if (options?.dateTo) salesQuery = salesQuery.lte("created_at", `${options.dateTo}T23:59:59.999Z`);
+  if (bounds.fromIso) salesQuery = salesQuery.gte("created_at", bounds.fromIso);
+  if (bounds.toIso) salesQuery = salesQuery.lte("created_at", bounds.toIso);
   const { data: visits } = await visitsQuery;
   const scopedVisits = visits ?? [];
   const scopedVisitIds = new Set(scopedVisits.map((row) => row.id));
@@ -571,18 +577,80 @@ export async function getCampaignActivities(
   const from = (page - 1) * pageSize;
   const to = from + pageSize - 1;
 
-  let visitsQuery = supabase
-    .from("visits")
-    .select("id, outcome, task_type, task_payload, lga, latitude, longitude, created_at, outlet_id, agent_id, outlets(name, contact_person, lga, phone, address)", { count: "exact" })
-    .eq("organization_id", organizationId)
-    .eq("campaign_id", campaignId);
-  if (filters.dateFrom) visitsQuery = visitsQuery.gte("created_at", `${filters.dateFrom}T00:00:00.000Z`);
-  if (filters.dateTo) visitsQuery = visitsQuery.lte("created_at", `${filters.dateTo}T23:59:59.999Z`);
-  if (filters.area && filters.area !== "all") visitsQuery = visitsQuery.eq("lga", filters.area);
-  if (filters.status && filters.status !== "all") visitsQuery = visitsQuery.eq("outcome", filters.status);
-  const { data: visits, count } = await visitsQuery.order("created_at", { ascending: false }).range(from, to);
+  const visitColumns = "id, outcome, task_type, task_payload, lga, latitude, longitude, created_at, outlet_id, agent_id, outlets(name, contact_person, lga, phone, address)";
+  const bounds = zonedDayBounds(filters.dateFrom, filters.dateTo, filters.timeZone);
+  const area = filters.area && filters.area !== "all" ? filters.area : null;
+  const outcome = filters.status && filters.status !== "all" ? filters.status : null;
+  const search = filters.search?.trim() ?? "";
 
-  const visitRows = visits ?? [];
+  // Search across the whole campaign in the database, then page the matches. Falls back to the
+  // old page-only search if the search function hasn't been deployed yet.
+  let searchedInDatabase = false;
+  let visits: Array<Record<string, unknown>> | null = null;
+  let count: number | null = null;
+  if (search && pageSize <= 100) {
+    const { data: matches, error: searchError } = await supabase.rpc("search_campaign_visit_ids", {
+      p_organization_id: organizationId,
+      p_campaign_id: campaignId,
+      p_search: search,
+      p_date_from: bounds.fromIso,
+      p_date_to: bounds.toIso,
+      p_outcome: outcome,
+      p_area: area,
+      p_limit: pageSize,
+      p_offset: from,
+    });
+    if (!searchError) {
+      searchedInDatabase = true;
+      const matchRows = (matches ?? []) as Array<{ visit_id: string; total_count: number | string }>;
+      count = matchRows.length > 0 ? Number(matchRows[0].total_count) : 0;
+      const orderedIds = matchRows.map((row) => row.visit_id);
+      if (orderedIds.length > 0) {
+        const { data: matchedVisits, error: matchedError } = await supabase
+          .from("visits")
+          .select(visitColumns)
+          .eq("organization_id", organizationId)
+          .in("id", orderedIds);
+        if (matchedError) throw new Error(`Failed to load matching visits: ${matchedError.message}`);
+        const position = new Map(orderedIds.map((id, index) => [id, index]));
+        visits = ((matchedVisits ?? []) as Array<Record<string, unknown>>).sort(
+          (a, b) => (position.get(a.id as string) ?? 0) - (position.get(b.id as string) ?? 0)
+        );
+      } else {
+        visits = [];
+      }
+    } else if (searchError.code !== "PGRST202" && searchError.code !== "42883") {
+      throw new Error(`Failed to search campaign activities: ${searchError.message}`);
+    }
+  }
+
+  if (!searchedInDatabase) {
+    let visitsQuery = supabase
+      .from("visits")
+      .select(visitColumns, { count: "exact" })
+      .eq("organization_id", organizationId)
+      .eq("campaign_id", campaignId);
+    if (bounds.fromIso) visitsQuery = visitsQuery.gte("created_at", bounds.fromIso);
+    if (bounds.toIso) visitsQuery = visitsQuery.lte("created_at", bounds.toIso);
+    if (area) visitsQuery = visitsQuery.eq("lga", area);
+    if (outcome) visitsQuery = visitsQuery.eq("outcome", outcome);
+    const result = await visitsQuery.order("created_at", { ascending: false }).range(from, to);
+    visits = (result.data ?? []) as Array<Record<string, unknown>>;
+    count = result.count;
+  }
+
+  const visitRows = (visits ?? []) as unknown as Array<{
+    id: string;
+    outcome: string | null;
+    task_type: string | null;
+    task_payload: unknown;
+    lga: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    created_at: string;
+    outlet_id: string | null;
+    agent_id: string | null;
+  }>;
   const visitIds = visitRows.map((item) => item.id);
   const outletIdByVisitId = new Map(visitRows.map((item) => [item.id, item.outlet_id ?? null]));
   const userIds = [...new Set(visitRows.map((item) => item.agent_id).filter(Boolean))] as string[];
@@ -653,8 +721,8 @@ export async function getCampaignActivities(
     };
   });
 
-  if (filters.search) {
-    const q = filters.search.toLowerCase();
+  if (search && !searchedInDatabase) {
+    const q = search.toLowerCase();
     rows = rows.filter((row) =>
       row.outlet.toLowerCase().includes(q)
       || (row.customer ?? "").toLowerCase().includes(q)
@@ -680,51 +748,54 @@ export async function getCampaignEvidence(
     page?: number;
     pageSize?: number;
     includeSigned?: boolean;
+    timeZone?: string | null;
   }
 ): Promise<{ items: CampaignEvidenceItem[]; pagination: CampaignEvidencePagination }> {
+  const bounds = zonedDayBounds(filters?.dateFrom, filters?.dateTo, filters?.timeZone);
   const page = Math.max(1, filters?.page ?? 1);
   const pageSize = Math.min(20, Math.max(1, filters?.pageSize ?? 20));
   const includeSigned = filters?.includeSigned ?? true;
-  let visitsForEvidenceQuery = supabase
-      .from("visits")
-      .select("id, campaign_id, outlet_id, agent_id")
-      .eq("organization_id", organizationId)
-      .eq("campaign_id", campaignId);
-  if (filters?.dateFrom) visitsForEvidenceQuery = visitsForEvidenceQuery.gte("created_at", `${filters.dateFrom}T00:00:00.000Z`);
-  if (filters?.dateTo) visitsForEvidenceQuery = visitsForEvidenceQuery.lte("created_at", `${filters.dateTo}T23:59:59.999Z`);
-  if (filters?.area && filters.area !== "all") visitsForEvidenceQuery = visitsForEvidenceQuery.eq("lga", filters.area);
-  const { data: visits } = await visitsForEvidenceQuery.limit(3000);
+  // Page the evidence directly, joined to its visit for the campaign/date/area filters. This used
+  // to load at most 3,000 of the campaign's visits first, so most photos on a large campaign
+  // could never be shown.
+  let evidenceQuery = supabase
+    .from("visit_evidence")
+    .select(
+      "id, visit_id, file_url, storage_provider, created_at, file_name, file_type, file_size, original_file_name, original_file_size, compressed_file_size, mime_type, visits!inner(outlet_id, agent_id)",
+      { count: "exact" }
+    )
+    .eq("organization_id", organizationId)
+    .is("deleted_at", null)
+    .eq("visits.organization_id", organizationId)
+    .eq("visits.campaign_id", campaignId);
+  if (bounds.fromIso) evidenceQuery = evidenceQuery.gte("visits.created_at", bounds.fromIso);
+  if (bounds.toIso) evidenceQuery = evidenceQuery.lte("visits.created_at", bounds.toIso);
+  if (filters?.area && filters.area !== "all") evidenceQuery = evidenceQuery.eq("visits.lga", filters.area);
+  const { data: evidenceRows, count: total, error: evidenceError } = await evidenceQuery
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .range((page - 1) * pageSize, (page - 1) * pageSize + pageSize - 1);
+  if (evidenceError) throw new Error(`Failed to load campaign evidence: ${evidenceError.message}`);
 
-  const visitMap = new Map((visits ?? []).map((item) => [item.id, item]));
-  const visitIds = [...visitMap.keys()];
-  const { data: evidenceRows, count: total } = visitIds.length
-    ? await supabase
-        .from("visit_evidence")
-        .select("id, visit_id, file_url, storage_provider, created_at, file_name, file_type, file_size, original_file_name, original_file_size, compressed_file_size, mime_type", { count: "exact" })
-        .eq("organization_id", organizationId)
-        .is("deleted_at", null)
-        .in("visit_id", visitIds)
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .range((page - 1) * pageSize, (page - 1) * pageSize + pageSize - 1)
-    : { data: [] as Array<{
-      id: string;
-      visit_id: string;
-      file_url: string;
-      storage_provider?: string | null;
-      created_at: string;
-      file_name?: string | null;
-      file_type?: string | null;
-      file_size?: number | null;
-      original_file_name?: string | null;
-      original_file_size?: number | null;
-      compressed_file_size?: number | null;
-      mime_type?: string | null;
-    }>, count: 0 };
-  const scopedEvidence = (evidenceRows ?? []).filter((row) => visitMap.has(row.visit_id));
+  type EvidenceVisit = { outlet_id: string | null; agent_id: string | null };
+  const scopedEvidence = ((evidenceRows ?? []) as unknown as Array<{
+    id: string;
+    visit_id: string;
+    file_url: string;
+    storage_provider?: string | null;
+    created_at: string;
+    file_name?: string | null;
+    file_type?: string | null;
+    file_size?: number | null;
+    original_file_name?: string | null;
+    original_file_size?: number | null;
+    compressed_file_size?: number | null;
+    mime_type?: string | null;
+    visits: EvidenceVisit | EvidenceVisit[] | null;
+  }>).map((row) => ({ ...row, visit: (Array.isArray(row.visits) ? row.visits[0] : row.visits) ?? null }));
 
-  const outletIds = [...new Set((visits ?? []).map((item) => item.outlet_id).filter(Boolean))] as string[];
-  const userIds = [...new Set((visits ?? []).map((item) => item.agent_id).filter(Boolean))] as string[];
+  const outletIds = [...new Set(scopedEvidence.map((row) => row.visit?.outlet_id).filter(Boolean))] as string[];
+  const userIds = [...new Set(scopedEvidence.map((row) => row.visit?.agent_id).filter(Boolean))] as string[];
   const [{ data: outlets }, { data: profiles }] = await Promise.all([
     outletIds.length ? supabase.from("outlets").select("id, name").in("id", outletIds) : Promise.resolve({ data: [] as Array<{ id: string; name: string }> }),
     userIds.length ? supabase.from("profiles").select("user_id, full_name").in("user_id", userIds) : Promise.resolve({ data: [] as Array<{ user_id: string; full_name: string | null }> }),
@@ -743,7 +814,7 @@ export async function getCampaignEvidence(
   const profileMap = new Map((profiles ?? []).map((item) => [item.user_id, item.full_name ?? "Unknown"]));
 
   const items = scopedEvidence.map((row) => {
-    const visit = visitMap.get(row.visit_id);
+    const visit = row.visit;
     return {
       id: row.id,
       visit_id: row.visit_id,

@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getOrgMembershipForUser, hasAllowedOrgRole } from "@/lib/auth/org-access";
 import { getAuthenticatedUserFromRequest, hasRequiredRole } from "@/lib/auth/server-auth";
 import { getCampaignActivities } from "@/lib/campaign/intelligence";
+import { getOrganizationTimeZone } from "@/lib/server/organization-time-zone";
 import { resolveCampaignDefaultWindow, resolveDateWindow } from "@/lib/server/query-window";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
@@ -50,12 +51,14 @@ export async function GET(request: NextRequest, context: RouteContext) {
   }
   const status = request.nextUrl.searchParams.get("status");
   const search = request.nextUrl.searchParams.get("search");
+  const timeZone = await getOrganizationTimeZone(supabase, membership.organizationId);
 
   const { rows, total } = await getCampaignActivities(supabase, membership.organizationId, id, {
     page,
     pageSize,
     dateFrom: dateWindow.dateFrom,
     dateTo: dateWindow.dateTo,
+    timeZone,
     status,
     search,
   });

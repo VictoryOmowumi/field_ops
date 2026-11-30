@@ -8,6 +8,7 @@ import {
 } from "@/lib/campaign/intelligence";
 import { getBrandByOrganizationId } from "@/lib/branding/server";
 import { extractClientIp, hashIp, hashShareToken } from "@/lib/campaign/share";
+import { getOrganizationTimeZone } from "@/lib/server/organization-time-zone";
 import { resolveDateWindow } from "@/lib/server/query-window";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
@@ -90,6 +91,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
   if (!campaign) {
     return NextResponse.json({ success: false, message: "Campaign not found." }, { status: 404 });
   }
+  const timeZone = await getOrganizationTimeZone(supabase, shareLink.organization_id);
 
   if (evidenceOnly || section === "evidence") {
     console.time("evidence");
@@ -103,6 +105,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         area,
         page: evidencePage,
         pageSize: evidencePageSize,
+        timeZone,
       }
     );
     console.timeEnd("evidence");
@@ -131,6 +134,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         dateFrom: nonSummaryDateWindow.dateFrom,
         dateTo: nonSummaryDateWindow.dateTo,
         area,
+        timeZone,
       }
     );
     console.timeEnd("activities");
@@ -162,6 +166,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         area,
         page: mapPage,
         pageSize: mapPageSize,
+        timeZone,
       }
     );
     console.timeEnd("map");
@@ -183,7 +188,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       supabase,
       shareLink.organization_id,
       shareLink.campaign_id,
-      { dateFrom, dateTo, area }
+      { dateFrom, dateTo, area, timeZone }
     ),
     getBrandByOrganizationId(shareLink.organization_id),
   ]);
