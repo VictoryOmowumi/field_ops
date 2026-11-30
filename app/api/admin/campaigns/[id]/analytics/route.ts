@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getOrgMembershipForUser, hasAllowedOrgRole } from "@/lib/auth/org-access";
 import { getAuthenticatedUserFromRequest, hasRequiredRole } from "@/lib/auth/server-auth";
 import { getCampaignAnalyticsSnapshot, getCampaignAnalyticsSummary, getCampaignMapPoints } from "@/lib/campaign/intelligence";
+import { getOrganizationTimeZone } from "@/lib/server/organization-time-zone";
 import { resolveCampaignDefaultWindow, resolveDateWindow } from "@/lib/server/query-window";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { captureException } from "@/lib/observability/sentry";
@@ -56,6 +57,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       !hasDateFilter && isFinished && campaignDefaultWindow
         ? resolveDateWindow(campaignDefaultWindow.dateFrom, campaignDefaultWindow.dateTo, 2)
         : resolveDateWindow(dateFrom, dateTo, 2);
+    const timeZone = await getOrganizationTimeZone(supabase, membership.organizationId);
 
     const [summary, mapPoints] = await Promise.all([
       withPerformanceTracking(
@@ -64,7 +66,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         () =>
           useSnapshot
             ? getCampaignAnalyticsSnapshot(supabase, membership.organizationId, id)
-            : getCampaignAnalyticsSummary(supabase, membership.organizationId, id, { dateFrom, dateTo }),
+            : getCampaignAnalyticsSummary(supabase, membership.organizationId, id, { dateFrom, dateTo, timeZone }),
         membership.organizationId
       ),
       getCampaignMapPoints(supabase, membership.organizationId, id, {
@@ -72,6 +74,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
         dateTo: mapDateWindow.dateTo,
         page: mapPage,
         pageSize: mapPageSize,
+        timeZone,
       }),
     ]);
 
